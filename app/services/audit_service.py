@@ -34,6 +34,20 @@ class AuditService(BaseService):
         "role_service.permission_revoked":    ("Role",       "revoke_permission"),
         "momentum_service.signal_generated":  ("Signal",     "generate"),
         "regime_service.regime_changed":      ("Regime",     "detect"),
+        # Portfolio and positions
+        "portfolio_service.portfolio_created": ("Portfolio",  "create"),
+        "portfolio_service.position_opened":   ("Position",   "open"),
+        "portfolio_service.position_updated":  ("Position",   "update"),
+        "portfolio_service.position_closed":   ("Position",   "close"),
+        "portfolio_service.portfolio_deleted": ("Portfolio",  "delete"),
+        # Backtest and strategies
+        "backtest_services.strategy_created":  ("Strategy",   "create"),
+        "backtest_services.backtest_completed": ("Backtest",  "complete"),
+        # Prices
+        "price_service.prices_saved":          ("Price",      "save"),
+        # Auth / sessions
+        "auth_service.user_logged_in":         ("Session",    "login"),
+        "auth_service.user_logged_out":        ("Session",    "logout"),
     }
 
     def validate(self, **kwargs) -> bool:

@@ -67,6 +67,7 @@ class PortfolioService(BaseService):
 
     def _delete(self, **kwargs):
         Portfolio.delete(kwargs["portfolio_id"])
+        self.emit_event("portfolio_deleted", {"portfolio_id": kwargs["portfolio_id"]})
         return {"deleted": True}
 
     def _add_position(self, **kwargs):
@@ -116,6 +117,11 @@ class PortfolioService(BaseService):
         pos.units     = kwargs.get("units", pos.units)
         pos.avg_price = kwargs.get("price", pos.avg_price)
         db.session.commit()
+        self.emit_event("position_updated", {
+            "position_id": pos.id,
+            "portfolio_id": pos.portfolio_id,
+            "symbol": pos.symbol,
+        })
         return pos.to_dict()
 
     def _remove_position(self, **kwargs):
@@ -127,6 +133,11 @@ class PortfolioService(BaseService):
         pf.cash += pos.units * pos.avg_price
         db.session.delete(pos)
         db.session.commit()
+        self.emit_event("position_closed", {
+            "position_id": kwargs["position_id"],
+            "portfolio_id": pf.id,
+            "symbol": pos.symbol,
+        })
         return {"removed": True}
 
     def _record_equity(self, **kwargs):

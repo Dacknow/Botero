@@ -21,6 +21,7 @@ from app.models.role import Role
 from app.models.session import Session
 from app.services.user_service import UserService
 from app import db
+from app.events.event_bus import event_bus
 
 auth_bp = Blueprint("auth", __name__)
 user_service = UserService()
@@ -100,6 +101,16 @@ def login():
             ip_address=request.remote_addr,
             user_agent=request.headers.get("User-Agent"),
         )
+        # Emitir evento de login para auditoría
+        try:
+            event_bus.publish("auth_service.user_logged_in", {
+                "user_id": user.id,
+                "username": user.username,
+                "ip_address": request.remote_addr,
+                "jti": jti,
+            })
+        except Exception as e:
+            print(f"  [Auth] Error publicando evento login: {e}")
 
     return jsonify({
         "access_token": access_token,
@@ -122,6 +133,16 @@ def logout():
 
     session.revoked = True
     db.session.commit()
+
+    # Emitir evento de logout para auditoría
+    try:
+        event_bus.publish("auth_service.user_logged_out", {
+            "user_id": session.user_id,
+            "jti": jti,
+            "ip_address": request.remote_addr,
+        })
+    except Exception as e:
+        print(f"  [Auth] Error publicando evento logout: {e}")
 
     return jsonify({"message": "Sesión cerrada"}), 200
 
