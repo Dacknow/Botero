@@ -354,7 +354,7 @@
 
 <script>
 const API = "http://127.0.0.1:5000";
-let token = null, currentUser = null;
+let token = localStorage.getItem('token') || null, currentUser = JSON.parse(localStorage.getItem('user') || 'null');
 let charts = {};
 
 // ── Navegación ───────────────────────────────────────────
@@ -385,10 +385,9 @@ function toast(msg, type = "success") {
 
 // ── API helper ───────────────────────────────────────────
 async function api(path, method = "GET", body = null) {
-  const opts = {
-    method,
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token }
-  };
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  const opts = { method, headers };
   if (body) opts.body = JSON.stringify(body);
   const res  = await fetch(API + path, opts);
   const data = await res.json();
@@ -410,6 +409,11 @@ async function login() {
     if (data.error || data.msg) throw new Error(data.error || data.msg);
     token = data.access_token;
     currentUser = data.user;
+
+    // Persistir token y usuario para evitar logout en refresh
+    localStorage.setItem('token', token);
+    localStorage.setItem('user', JSON.stringify(currentUser));
+
     document.getElementById("login-overlay").style.display = "none";
     document.getElementById("user-badge").textContent = currentUser.username + " · " + currentUser.role;
     if (currentUser.role !== "admin") {
@@ -423,10 +427,51 @@ async function login() {
   }
 }
 
-function logout() {
-  token = null; currentUser = null;
-  document.getElementById("login-overlay").style.display = "flex";
+async function logout() {
+  try {
+    if (token) {
+      // Llamar al endpoint para revocar la sesión en servidor
+      await fetch(API + "/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token }
+      });
+    }
+  } catch(e) {
+    console.warn('Logout request failed', e);
+  } finally {
+    token = null; currentUser = null;
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    document.getElementById("login-overlay").style.display = "flex";
+  }
 }
+
+// Restaurar sesión al cargar la página
+async function initAuth() {
+  if (!token) return;
+  try {
+    // Validar token pidiendo /auth/me
+    const me = await api('/auth/me');
+    currentUser = me;
+    localStorage.setItem('user', JSON.stringify(currentUser));
+    document.getElementById("login-overlay").style.display = "none";
+    document.getElementById("user-badge").textContent = currentUser.username + " · " + currentUser.role;
+    if (currentUser.role !== "admin") {
+      document.getElementById("nav-users").style.display = "none";
+      document.getElementById("nav-roles").style.display = "none";
+    }
+    loadDashboard();
+  } catch(e) {
+    // Token inválido o expirado
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    token = null; currentUser = null;
+    document.getElementById("login-overlay").style.display = "flex";
+  }
+}
+
+// Ejecutar restauración al inicio
+window.addEventListener('load', () => { initAuth(); });
 
 // ── Dashboard ────────────────────────────────────────────
 async function loadDashboard() {

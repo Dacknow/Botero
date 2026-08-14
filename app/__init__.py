@@ -21,7 +21,28 @@ def create_app():
     db.init_app(app)
     jwt.init_app(app)
 
+    # Registrar un callback para bloquear tokens revocados/ desconocidos
+    # Se usa la tabla sessions para decidir si un JWT está revocado.
+    from app.models.session import Session
+
+    @jwt.token_in_blocklist_loader
+    def check_if_token_revoked(jwt_header, jwt_payload):
+        from datetime import datetime
+        jti = jwt_payload.get("jti")
+        if not jti:
+            return True
+        session = Session.query.filter_by(jti=jti).first()
+        if not session:
+            # Token desconocido — tratar como revocado
+            return True
+        if session.revoked:
+            return True
+        if session.expires_at and session.expires_at < datetime.utcnow():
+            return True
+        return False
+
     with app.app_context():
+
         # ── Importar TODOS los modelos antes de create_all ──
         from app.models.user            import User
         from app.models.role            import Role
@@ -31,6 +52,8 @@ def create_app():
         from app.models.strategy        import Strategy
         from app.models.backtets_result import BacktestResult
         from app.models.portfolio       import Portfolio, Position, EquityHistory
+        # Nuevo: modelo Session para persistir sesiones de usuario
+        from app.models.session         import Session
 
         db.create_all()  # ← ahora crea TODAS las tablas
         _seed_roles()

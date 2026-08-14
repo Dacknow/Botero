@@ -7,11 +7,20 @@
 # Principio SOLID: Single Responsibility — solo maneja
 # autenticación (login, registro, token).
 # ─────────────────────────────────────────────────────────
+from datetime import datetime
 from flask import Blueprint, request, jsonify
-from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity, get_jwt
+from flask_jwt_extended import (
+    create_access_token,
+    jwt_required,
+    get_jwt_identity,
+    get_jwt,
+    decode_token,
+)
 from app.models.user import User
 from app.models.role import Role
+from app.models.session import Session
 from app.services.user_service import UserService
+from app import db
 
 auth_bp = Blueprint("auth", __name__)
 user_service = UserService()
@@ -51,7 +60,7 @@ def register():
 def login():
     """
     Autentica un usuario y retorna un JWT.
-    El token incluye el rol para control de acceso.
+    Además, crea un registro de sesión persistente con jti y expiración.
     """
     data = request.get_json()
 
@@ -72,11 +81,61 @@ def login():
         additional_claims={"role": user.role.name}
     )
 
+    # Decodificar token para obtener jti y expiración y persistir sesión
+    try:
+        decoded = decode_token(access_token)
+        jti = decoded.get("jti")
+        exp = decoded.get("exp")
+        expires_at = datetime.utcfromtimestamp(exp) if exp else None
+    except Exception:
+        jti = None
+        expires_at = None
+
+    # Guardar sesión en BD (no guardar token completo por seguridad)
+    if jti:
+        Session.create(
+            user_id=user.id,
+            jti=jti,
+            expires_at=expires_at,
+            ip_address=request.remote_addr,
+            user_agent=request.headers.get("User-Agent"),
+        )
+
     return jsonify({
         "access_token": access_token,
         "user": user.to_dict(),
         "ip_address": request.remote_addr
     }), 200
+
+
+@auth_bp.route("/logout", methods=["POST"])
+@jwt_required()
+def logout():
+    """Revoca la sesión actual marcando el registro correspondiente."""
+    jti = get_jwt().get("jti")
+    if not jti:
+        return jsonify({"error": "Token inválido"}), 400
+
+    session = Session.query.filter_by(jti=jti).first()
+    if not session:
+        return jsonify({"error": "Sesión no encontrada"}), 404
+
+    session.revoked = True
+    db.session.commit()
+
+    return jsonify({"message": "Sesión cerrada"}), 200
+
+
+@auth_bp.route("/sessions", methods=["GET"])
+@jwt_required()
+def list_sessions():
+    """Lista sesiones del usuario autenticado (incluye revocadas/expiradas).
+
+    Útil para administrar dispositivos/ sesiones activas.
+    """
+    user_id = get_jwt_identity()
+    sessions = Session.query.filter_by(user_id=int(user_id)).all()
+    return jsonify([s.to_dict() for s in sessions]), 200
 
 
 @auth_bp.route("/me", methods=["GET"])
