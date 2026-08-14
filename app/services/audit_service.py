@@ -25,6 +25,8 @@ class AuditService(BaseService):
     EVENT_MAP = {
         "user_service.user_created":          ("User",       "create"),
         "user_service.user_updated":          ("User",       "update"),
+        "user_service.user_activated":        ("User",       "activate"),
+        "user_service.user_deactivated":      ("User",       "deactivate"),
         "user_service.user_deleted":          ("User",       "delete"),
         "role_service.role_created":          ("Role",       "create"),
         "role_service.role_updated":          ("Role",       "update"),

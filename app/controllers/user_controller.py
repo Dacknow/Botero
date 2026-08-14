@@ -11,7 +11,7 @@
 from functools import wraps
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
-from app.services.user_service import UserService
+from app.services.user_service import UserService, ConflictError
 
 user_bp      = Blueprint("users", __name__)
 user_service = UserService()
@@ -54,6 +54,30 @@ def list_users():
     return jsonify(users), 200
 
 
+@user_bp.route("/", methods=["POST"])
+@require_role("admin")
+def create_user():
+    """Crear un usuario — solo admins pueden usar este endpoint.
+
+    Body esperado: { username, email, password, role }
+    """
+    data = request.get_json() or {}
+    required = ["username", "email", "password"]
+    if not all(k in data and data[k] for k in required):
+        return jsonify({"error": "username, email y password son requeridos"}), 400
+    try:
+        user = user_service.run(
+            action   = "create",
+            username = data["username"],
+            email    = data["email"],
+            password = data["password"],
+            role     = data.get("role", "user"),
+        )
+        return jsonify(user), 201
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 409
+
+
 @user_bp.route("/<int:user_id>", methods=["GET"])
 @jwt_required()
 def get_user(user_id):
@@ -88,6 +112,24 @@ def update_user(user_id):
         return jsonify({"error": str(e)}), 404
 
 
+@user_bp.route("/<int:user_id>/active", methods=["PATCH"])
+@require_role("admin")
+def set_active_user(user_id):
+    """Activa o desactiva un usuario — solo admins.
+    Body: { "active": true | false }
+    """
+    data = request.get_json() or {}
+    if "active" not in data:
+        return jsonify({"error": "Campo 'active' es requerido"}), 400
+    try:
+        user = user_service.run(action="update", user_id=user_id, active=bool(data["active"]))
+        return jsonify(user), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": "Error interno al cambiar estado", "detail": str(e)}), 500
+
+
 @user_bp.route("/<int:user_id>", methods=["DELETE"])
 @require_role("admin")
 def delete_user(user_id):
@@ -95,8 +137,13 @@ def delete_user(user_id):
     try:
         result = user_service.run(action="delete", user_id=user_id)
         return jsonify(result), 200
+    except ConflictError as e:
+        return jsonify({"error": str(e)}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        # Captura genérica para evitar que el debugger devuelva HTML
+        return jsonify({"error": "Error interno al eliminar usuario", "detail": str(e)}), 500
 
 
 @user_bp.route("/events", methods=["GET"])

@@ -288,10 +288,14 @@
           <div class="form-grid">
             <div class="form-group"><label>Username</label><input type="text" id="u-user"></div>
             <div class="form-group"><label>Email</label><input type="email" id="u-email"></div>
-            <div class="form-group"><label>Password</label><input type="password" id="u-pass"></div>
+            <div class="form-group"><label>Password</label><input type="password" id="u-pass" placeholder="(dejar vacío al editar)"></div>
             <div class="form-group"><label>Rol</label><select id="u-role"><option value="user">user</option><option value="admin">admin</option></select></div>
+            <div class="form-group"><label>Activo</label><input type="checkbox" id="u-active" checked></div>
           </div>
-          <button class="btn btn-primary" onclick="createUser()">Crear usuario</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-primary" id="u-submit" onclick="createUser()">Crear usuario</button>
+            <button class="btn btn-ghost" id="u-cancel" style="display:none" onclick="cancelEdit()">Cancelar</button>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -390,7 +394,24 @@ async function api(path, method = "GET", body = null) {
   const opts = { method, headers };
   if (body) opts.body = JSON.stringify(body);
   const res  = await fetch(API + path, opts);
-  const data = await res.json();
+
+  // Manejar respuestas no JSON (p.ej. HTML de error) para evitar
+  // "Unexpected token '<'" al parsear.
+  const ct = res.headers.get('content-type') || '';
+  let data = null;
+  if (ct.includes('application/json')) {
+    data = await res.json();
+  } else {
+    const text = await res.text();
+    if (!text) {
+      data = {};
+    } else {
+      // Intentar parsear JSON por si acaso, si falla, envolver en error
+      try { data = JSON.parse(text); }
+      catch (e) { data = { error: text }; }
+    }
+  }
+
   if (!res.ok) throw new Error(data.error || data.msg || "Error " + res.status);
   return data;
 }
@@ -789,22 +810,54 @@ async function loadUsers() {
         <td><span class="badge badge-${u.role}">${u.role}</span></td>
         <td><span class="badge badge-ok">${u.active ? "Activo" : "Inactivo"}</span></td>
         <td style="font-size:11px;color:#64748b">${u.created_at ? u.created_at.slice(0,10) : "—"}</td>
-        <td><button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id},'${u.username}')">Eliminar</button></td>
+    <td>
+      <button class="btn btn-ghost btn-sm" onclick="startEditUser(${u.id})">Editar</button>
+      <button class="btn btn-sm" onclick="toggleActive(${u.id}, ${u.active})">${u.active ? 'Desactivar' : 'Activar'}</button>
+      <button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id},'${u.username}')">Eliminar</button>
+    </td>
       </tr>`).join("");
   } catch(e) { toast(e.message, "error"); }
 }
 
+let editingUserId = null;
+
+function validateEmail(email){
+  // Simple regex para validación básica
+  const re = /^(([^<>()[\]\\.,;:\s@\"]+(\.[^<>()[\]\\.,;:\s@\"]+)*)|(".+"))@(([^<>()[\]\\.,;:\s@\"]+\.)+[^<>()[\]\\.,;:\s@\"]{2,})$/i;
+  return re.test(String(email).toLowerCase());
+}
+
 async function createUser() {
   try {
-    await api("/auth/register", "POST", {
-      username: document.getElementById("u-user").value,
-      email:    document.getElementById("u-email").value,
-      password: document.getElementById("u-pass").value,
-      role:     document.getElementById("u-role").value,
-    });
-    toast("Usuario creado");
+    const username = document.getElementById("u-user").value.trim();
+    const email    = document.getElementById("u-email").value.trim();
+    const password = document.getElementById("u-pass").value;
+    const role     = document.getElementById("u-role").value;
+    const active   = document.getElementById("u-active").checked;
+
+    // Validaciones
+    if (!username) return toast("Username es requerido", "error");
+    if (!email || !validateEmail(email)) return toast("Email inválido", "error");
+    if (!editingUserId && (!password || password.length < 6)) return toast("Password mínimo 6 caracteres", "error");
+    if (editingUserId && password && password.length > 0 && password.length < 6) return toast("Password mínimo 6 caracteres", "error");
+
+    const payload = { username, email, role, active };
+    if (password) payload.password = password;
+
+    if (editingUserId) {
+      // Update
+      await api(`/users/${editingUserId}`, "PUT", payload);
+      toast("Usuario actualizado");
+    } else {
+      // Create
+      await api("/users/", "POST", payload);
+      toast("Usuario creado");
+    }
+
+    // Limpiar formulario y estado
+    cancelEdit();
     loadUsers();
-  } catch(e) { toast(e.message, "error"); }
+  } catch(e) { toast(e.message || e, "error"); }
 }
 
 async function deleteUser(id, name) {
@@ -812,8 +865,52 @@ async function deleteUser(id, name) {
   try {
     await api("/users/" + id, "DELETE");
     toast("Usuario eliminado");
+    // Si estaba en modo edición sobre este usuario, cancelar
+    if (editingUserId === id) cancelEdit();
     loadUsers();
   } catch(e) { toast(e.message, "error"); }
+}
+
+async function toggleActive(id, currentActive) {
+  try {
+    const newActive = !currentActive;
+    const u = await api(`/users/${id}/active`, "PATCH", { active: newActive });
+    toast(newActive ? "Usuario activado" : "Usuario desactivado");
+    // Si el usuario que editamos fue cambiado, actualizar formulario
+    if (editingUserId === id) startEditUser(id);
+    loadUsers();
+  } catch(e) { toast(e.message || e, "error"); }
+}
+
+function startEditUser(id){
+  // Buscar datos del usuario en la lista cargada (fallaafe a petición rápida)
+  // Hacer petición para obtener usuario actual
+  (async()=>{
+    try{
+      const u = await api(`/users/${id}`);
+      document.getElementById("u-user").value = u.username || "";
+      document.getElementById("u-email").value = u.email || "";
+      document.getElementById("u-pass").value = ""; // no mostrar hash
+      document.getElementById("u-role").value = u.role || "user";
+      document.getElementById("u-active").checked = !!u.active;
+      editingUserId = id;
+      document.getElementById("u-submit").textContent = "Guardar cambios";
+      document.getElementById("u-cancel").style.display = "inline-block";
+      // Scroll to form
+      document.getElementById("u-user").scrollIntoView({behavior: 'smooth', block: 'center'});
+    }catch(e){ toast(e.message, "error"); }
+  })();
+}
+
+function cancelEdit(){
+  editingUserId = null;
+  document.getElementById("u-user").value = "";
+  document.getElementById("u-email").value = "";
+  document.getElementById("u-pass").value = "";
+  document.getElementById("u-role").value = "user";
+  document.getElementById("u-active").checked = true;
+  document.getElementById("u-submit").textContent = "Crear usuario";
+  document.getElementById("u-cancel").style.display = "none";
 }
 
 // ── Roles ────────────────────────────────────────────────
