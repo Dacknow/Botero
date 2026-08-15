@@ -15,7 +15,7 @@ jwt = JWTManager()
 
 
 def create_app():
-    app = Flask(__name__)
+    app = Flask(__name__, static_folder='views/static', static_url_path='/static', template_folder='views/templates')
     app.config.from_object("config.Config")
 
     db.init_app(app)

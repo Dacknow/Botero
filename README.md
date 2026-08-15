@@ -1,10 +1,10 @@
-# Botero MVC
+# Botero 2.0
 
 API REST para gestión de portafolios, indicadores de mercado y backtesting de estrategias crypto, desarrollada en Python con Flask y arquitectura MVC + servicios.
 
 ## Descripción general
 
-Botero MVC es un proyecto orientado a análisis cuantitativo y administración de cartera. Integra:
+Botero 2.0 es un proyecto orientado a análisis cuantitativo y administración de cartera. Integra:
 
 - autenticación con JWT,
 - control de roles y permisos,
