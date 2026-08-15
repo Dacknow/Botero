@@ -3,7 +3,6 @@
 # Modelo Role — representa los roles del sistema.
 # Hereda CRUDMixin: obtiene save/delete/find gratis.
 # ─────────────────────────────────────────────────────────
-# app/models/role.py — versión actualizada
 
 from app import db
 from app.models.base import CRUDMixin

@@ -312,7 +312,3 @@ La aplicación sirve el dashboard principal en la raíz `/` y ofrece una interfa
 ## Observaciones de desarrollo
 
 Este proyecto está pensado como una aplicación backend con lógica de negocio distribuida en servicios, no como un monolito de UI tradicional. La separación entre controladores, servicios y modelos ayuda a mantener el código modular y extensible.
-
-## Licencia
-
-Este proyecto no declara una licencia explícita en el repositorio. Si vas a reutilizarlo o distribuirlo, revisa primero la política del propietario original antes de usarlo en producción.
