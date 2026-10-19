@@ -1,8 +1,9 @@
 
-const API = "http://127.0.0.1:5000";
+const API = "";
 let token = localStorage.getItem("token") || null,
 currentUser = JSON.parse(localStorage.getItem("user") || "null");
 let charts = {};
+let paperTraderRefreshTimer = null;
 
 // ── Navegación ───────────────────────────────────────────
 function show(name, el) {
@@ -118,6 +119,10 @@ try {
 } catch (e) {
     console.warn("Logout request failed", e);
 } finally {
+    if (paperTraderRefreshTimer) {
+    clearInterval(paperTraderRefreshTimer);
+    paperTraderRefreshTimer = null;
+    }
     token = null;
     currentUser = null;
     localStorage.removeItem("token");
@@ -160,6 +165,15 @@ initAuth();
 // ── Dashboard ────────────────────────────────────────────
 async function loadDashboard() {
 try {
+    loadPaperTraderChart();
+    if (!paperTraderRefreshTimer) {
+    paperTraderRefreshTimer = setInterval(() => {
+        if (document.getElementById("section-dashboard").classList.contains("active")) {
+        loadPaperTraderChart();
+        }
+    }, 60000);
+    }
+
     // Portafolio
     const pfs = await api("/portfolio/");
     if (pfs.length) {
@@ -211,13 +225,7 @@ try {
         (b.sharpe || 0) > (a.sharpe || 0) ? b : a,
         );
         document.getElementById("m-best").textContent =
-        best.strategy_id === 1
-            ? "M+R+V"
-            : best.strategy_id === 2
-            ? "M+R"
-            : best.strategy_id === 3
-                ? "Puro"
-                : "BTC Hold";
+        best.strategy_name || "ID " + best.strategy_id;
     }
     } catch {}
 
@@ -303,6 +311,62 @@ charts.btc = new Chart(ctx, {
 });
 }
 
+async function loadPaperTraderChart() {
+const status = document.getElementById("paper-trader-status");
+try {
+    const data = await api("/backtest/paper-trader");
+    const history = data.equity_history || [];
+    if (!history.length) {
+    status.textContent = "Sin datos de equity";
+    if (charts.paperTrader) charts.paperTrader.destroy();
+    return;
+    }
+
+    const ctx = document.getElementById("chart-paper-trader").getContext("2d");
+    if (charts.paperTrader) charts.paperTrader.destroy();
+    charts.paperTrader = new Chart(ctx, {
+    type: "line",
+    data: {
+        labels: history.map((point) => point.date),
+        datasets: [{
+        label: "Equity",
+        data: history.map((point) => Number(point.equity)),
+        borderColor: "#34d399",
+        backgroundColor: "rgba(52,211,153,.1)",
+        borderWidth: 2,
+        fill: true,
+        tension: 0.25,
+        pointRadius: 0,
+        }],
+    },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+        legend: { labels: { color: "#94a3b8", font: { size: 11 } } },
+        },
+        scales: {
+        x: {
+            grid: { display: false },
+            ticks: { color: "#64748b", font: { size: 10 }, maxTicksLimit: 6 },
+        },
+        y: {
+            grid: { color: "rgba(255,255,255,.05)" },
+            ticks: { color: "#64748b", font: { size: 10 } },
+        },
+        },
+    },
+    });
+    status.textContent = "Último dato: " + (data.updated_at || "—");
+} catch (e) {
+    status.textContent = e.message || "Paper trader no disponible";
+    if (charts.paperTrader) {
+    charts.paperTrader.destroy();
+    charts.paperTrader = null;
+    }
+}
+}
+
 // ── Backtest ─────────────────────────────────────────────
 async function runCompare() {
 const btn = document.getElementById("btn-compare");
@@ -319,7 +383,7 @@ try {
     });
     renderCompareCards(results);
     renderCompareChart(results);
-    loadResults();
+    await loadResults();
     toast("Backtest completado");
 } catch (e) {
     toast(e.message, "error");
@@ -330,42 +394,58 @@ try {
 }
 }
 
+function metricValue(result, ...keys) {
+for (const key of keys) {
+    if (result[key] !== undefined && result[key] !== null) {
+    return Number(result[key]);
+    }
+}
+return NaN;
+}
+
 function renderCompareCards(results) {
+if (!results.length) {
+    toast("El backtest no devolvió resultados", "error");
+    return;
+}
 const best = results.reduce((a, b) =>
-    (b.sharpe || 0) > (a.sharpe || 0) ? b : a,
+    metricValue(b, "Sharpe", "sharpe") > metricValue(a, "Sharpe", "sharpe") ? b : a,
 );
 const cards = document.getElementById("compare-cards");
 cards.style.display = "grid";
 const colors = { positive: "#34d399", negative: "#f87171" };
 cards.innerHTML = results
-    .map(
-    (r) => `
+    .map((r) => {
+    const cagr = metricValue(r, "CAGR", "cagr");
+    const sharpe = metricValue(r, "Sharpe", "sharpe");
+    const maxDrawdown = metricValue(r, "Max Drawdown", "max_dd");
+    const days = metricValue(r, "N Days", "n_days");
+    return `
 <div class="compare-card ${r.name === best.name ? "best" : ""}">
 ${r.name === best.name ? '<div style="font-size:10px;color:#34d399;margin-bottom:6px">★ MEJOR SHARPE</div>' : ""}
 <div class="compare-name">${r.name}</div>
 <div class="compare-metric">
-<div class="val" style="color:${r.cagr >= 0 ? colors.positive : colors.negative}">
-    ${(r.cagr * 100).toFixed(1)}%
+<div class="val" style="color:${cagr >= 0 ? colors.positive : colors.negative}">
+    ${Number.isFinite(cagr) ? (cagr * 100).toFixed(1) + "%" : "—"}
 </div>
 <div class="lbl">CAGR</div>
 </div>
 <div class="compare-metric">
-<div class="val" style="color:${r.sharpe >= 1 ? colors.positive : "#f59e0b"}">
-    ${r.sharpe.toFixed(2)}
+<div class="val" style="color:${sharpe >= 1 ? colors.positive : "#f59e0b"}">
+    ${Number.isFinite(sharpe) ? sharpe.toFixed(2) : "—"}
 </div>
 <div class="lbl">Sharpe</div>
 </div>
 <div class="compare-metric">
-<div class="val r">${(r.max_dd * 100).toFixed(1)}%</div>
+<div class="val r">${Number.isFinite(maxDrawdown) ? (maxDrawdown * 100).toFixed(1) + "%" : "—"}</div>
 <div class="lbl">Max DD</div>
 </div>
 <div class="compare-metric">
-<div class="val" style="color:#94a3b8">${r.n_days}d</div>
+<div class="val" style="color:#94a3b8">${Number.isFinite(days) ? days + "d" : "—"}</div>
 <div class="lbl">Días</div>
 </div>
-</div>
-`,
-    )
+</div>`;
+    })
     .join("");
 }
 
@@ -381,7 +461,7 @@ charts.compare = new Chart(ctx, {
     datasets: [
         {
         label: "CAGR",
-        data: results.map((r) => +(r.cagr * 100).toFixed(2)),
+        data: results.map((r) => +(metricValue(r, "CAGR", "cagr") * 100).toFixed(2)),
         backgroundColor: colors.map((c) => c + "99"),
         borderColor: colors,
         borderWidth: 1,
@@ -389,7 +469,7 @@ charts.compare = new Chart(ctx, {
         },
         {
         label: "Sharpe × 10",
-        data: results.map((r) => +(r.sharpe * 10).toFixed(2)),
+        data: results.map((r) => +(metricValue(r, "Sharpe", "sharpe") * 10).toFixed(2)),
         backgroundColor: "rgba(96,165,250,.3)",
         borderColor: "#60a5fa",
         borderWidth: 1,
@@ -439,17 +519,11 @@ charts.compare = new Chart(ctx, {
 async function loadResults() {
 try {
     const results = await api("/backtest/results?limit=20");
-    const names = {
-    1: "M+R+V",
-    2: "M+Regime",
-    3: "Momentum",
-    4: "BTC Hold",
-    };
     document.getElementById("t-results").innerHTML = results
     .map(
         (r) => `
 <tr>
-<td>${names[r.strategy_id] || "ID " + r.strategy_id}</td>
+<td>${r.strategy_name || "ID " + r.strategy_id}</td>
 <td class="${r.cagr >= 0 ? "g" : "r"}">${r.cagr !== null ? (r.cagr * 100).toFixed(2) + "%" : "—"}</td>
 <td class="${r.sharpe >= 1 ? "g" : ""}">${r.sharpe !== null ? r.sharpe.toFixed(3) : "—"}</td>
 <td class="r">${r.max_dd !== null ? (r.max_dd * 100).toFixed(2) + "%" : "—"}</td>
@@ -459,9 +533,218 @@ try {
 </tr>`,
     )
     .join("");
+    if (!results.length) {
+    document.getElementById("t-results").innerHTML =
+        '<tr><td colspan="7" style="color:#64748b;text-align:center">Sin resultados guardados</td></tr>';
+    }
 } catch (e) {
     toast(e.message, "error");
 }
+}
+
+const scenarioColors = ["#7c6af7", "#34d399", "#f59e0b", "#f87171"];
+
+async function runWalkForward() {
+const button = document.getElementById("btn-walk-forward");
+button.disabled = true;
+button.textContent = "Calculando...";
+try {
+    const scenarios = await api("/backtest/walk-forward", "POST", {});
+    if (!scenarios.length) {
+    throw new Error("No se generaron ventanas walk-forward con los datos disponibles");
+    }
+    renderWalkForward(scenarios);
+} catch (e) {
+    toast(e.message, "error");
+} finally {
+    button.disabled = false;
+    button.textContent = "Ejecutar walk-forward";
+}
+}
+
+function renderWalkForward(scenarios) {
+const windowsByScenario = scenarios.map((scenario) => scenario.per_window || []);
+const windowCount = Math.max(...windowsByScenario.map((windows) => windows.length));
+if (!windowCount) {
+    throw new Error("El walk-forward no devolvió métricas por ventana");
+}
+const labels = Array.from({ length: windowCount }, (_, index) => `Ventana ${index + 1}`);
+const cagrDatasets = scenarios.map((scenario, index) => ({
+    label: scenario.scenario,
+    data: windowsByScenario[index].map((windowResult) =>
+    metricValue(windowResult, "CAGR", "cagr") * 100
+    ),
+    backgroundColor: scenarioColors[index % scenarioColors.length] + "99",
+    borderColor: scenarioColors[index % scenarioColors.length],
+    borderWidth: 1,
+    borderRadius: 3,
+}));
+const sharpeDatasets = scenarios.map((scenario, index) => ({
+    label: scenario.scenario,
+    data: windowsByScenario[index].map((windowResult) =>
+    metricValue(windowResult, "Sharpe", "sharpe")
+    ),
+    borderColor: scenarioColors[index % scenarioColors.length],
+    backgroundColor: scenarioColors[index % scenarioColors.length],
+    borderWidth: 2,
+    tension: 0.25,
+    pointRadius: 3,
+    spanGaps: true,
+}));
+
+document.getElementById("walk-forward-results").style.display = "block";
+if (charts.walkForwardCagr) charts.walkForwardCagr.destroy();
+if (charts.walkForwardSharpe) charts.walkForwardSharpe.destroy();
+charts.walkForwardCagr = new Chart(
+    document.getElementById("chart-wf-cagr").getContext("2d"),
+    {
+    type: "bar",
+    data: { labels, datasets: cagrDatasets },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+        legend: { labels: { color: "#94a3b8", font: { size: 10 } } },
+        },
+        scales: {
+        x: { grid: { display: false }, ticks: { color: "#64748b" } },
+        y: {
+            grid: { color: "rgba(255,255,255,.05)" },
+            ticks: { color: "#64748b", callback: (value) => value + "%" },
+        },
+        },
+    },
+    },
+);
+charts.walkForwardSharpe = new Chart(
+    document.getElementById("chart-wf-sharpe").getContext("2d"),
+    {
+    type: "line",
+    data: { labels, datasets: sharpeDatasets },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+        legend: { labels: { color: "#94a3b8", font: { size: 10 } } },
+        },
+        scales: {
+        x: { grid: { display: false }, ticks: { color: "#64748b" } },
+        y: { grid: { color: "rgba(255,255,255,.05)" }, ticks: { color: "#64748b" } },
+        },
+    },
+    },
+);
+}
+
+async function runMonteCarlo() {
+const button = document.getElementById("btn-montecarlo");
+button.disabled = true;
+button.textContent = "Simulando...";
+try {
+    const result = await api("/backtest/montecarlo", "POST", {
+    simulations: 1000,
+    block_size: 20,
+    });
+    renderMonteCarlo(result);
+} catch (e) {
+    toast(e.message, "error");
+} finally {
+    button.disabled = false;
+    button.textContent = "Ejecutar simulación";
+}
+}
+
+function renderMonteCarlo(result) {
+const outcomes = result.final_equities || [];
+if (!outcomes.length) {
+    throw new Error("La simulación no devolvió resultados para graficar");
+}
+const binCount = Math.min(30, outcomes.length);
+const min = Math.min(...outcomes);
+const max = Math.max(...outcomes);
+const width = (max - min) / binCount || 1;
+const bins = Array(binCount).fill(0);
+outcomes.forEach((value) => {
+    const index = Math.min(binCount - 1, Math.floor((value - min) / width));
+    bins[index] += 1;
+});
+const labels = bins.map((_, index) => {
+    const lower = min + index * width;
+    const upper = lower + width;
+    return `$${Math.round(lower).toLocaleString("es-CO")}–$${Math.round(upper).toLocaleString("es-CO")}`;
+});
+const money = (value) =>
+    "$" + Number(value).toLocaleString("es-CO", { maximumFractionDigits: 0 });
+const markers = [
+    { value: result.p5, label: "P5", color: "#f87171" },
+    { value: result.mean, label: "Media", color: "#60a5fa" },
+    { value: result.p95, label: "P95", color: "#34d399" },
+].map((marker) => ({
+    ...marker,
+    index: Math.min(binCount - 1, Math.max(0, Math.floor((marker.value - min) / width))),
+}));
+
+document.getElementById("montecarlo-summary").textContent =
+    `${result.simulations} simulaciones · P5 ${money(result.p5)} · Media ${money(result.mean)} · P95 ${money(result.p95)}`;
+document.getElementById("montecarlo-results").style.display = "block";
+if (charts.monteCarlo) charts.monteCarlo.destroy();
+const percentileMarkerPlugin = {
+    id: "percentileMarkers",
+    afterDraw(chart, args, options) {
+    const x = chart.scales.x;
+    const area = chart.chartArea;
+    if (!x || !area) return;
+    const context = chart.ctx;
+    options.markers.forEach((marker) => {
+        const pixel = x.getPixelForValue(marker.index);
+        context.save();
+        context.strokeStyle = marker.color;
+        context.fillStyle = marker.color;
+        context.setLineDash([4, 4]);
+        context.beginPath();
+        context.moveTo(pixel, area.top);
+        context.lineTo(pixel, area.bottom);
+        context.stroke();
+        context.setLineDash([]);
+        context.font = "11px system-ui";
+        context.fillText(marker.label, pixel + 3, area.top + 14);
+        context.restore();
+    });
+    },
+};
+charts.monteCarlo = new Chart(
+    document.getElementById("chart-montecarlo").getContext("2d"),
+    {
+    type: "bar",
+    data: {
+        labels,
+        datasets: [{
+        label: "Simulaciones",
+        data: bins,
+        backgroundColor: "rgba(124,106,247,.55)",
+        borderColor: "#7c6af7",
+        borderWidth: 1,
+        borderRadius: 3,
+        }],
+    },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+        legend: { display: false },
+        percentileMarkers: { markers },
+        },
+        scales: {
+        x: {
+            grid: { display: false },
+            ticks: { color: "#64748b", maxRotation: 45, minRotation: 45, maxTicksLimit: 8 },
+        },
+        y: { grid: { color: "rgba(255,255,255,.05)" }, ticks: { color: "#64748b" } },
+        },
+    },
+    plugins: [percentileMarkerPlugin],
+    },
+);
 }
 
 async function loadStrategies() {

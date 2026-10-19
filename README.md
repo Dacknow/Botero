@@ -245,11 +245,19 @@ GET /portfolio/<portfolio_id>/history
 
 ```http
 POST /backtest/compare
+POST /backtest/walk-forward
+POST /backtest/montecarlo
+GET  /backtest/results
 GET /backtest/strategies
 POST /backtest/strategies
-GET /backtest/results
-POST /backtest/run
+GET  /backtest/paper-trader
 ```
+
+El dashboard muestra la última ejecución guardada por estrategia y ofrece
+gráficas de walk-forward y Monte Carlo. Para publicar la curva del paper trader,
+el proceso Flask debe poder leer `data/paper_trading/trades.json` (archivo
+generado por `app/research/paper_trader.py`). En el VPS se puede indicar otra
+ruta absoluta con la variable de entorno `PAPER_TRADER_STATE_PATH`.
 
 ### Señales
 

@@ -1,0 +1,62 @@
+
+========================================
+Botero Paper Trading � 2026-03-15 17:43
+========================================
+
+  Cash:       $    720.00
+  Posiciones: $    283.80
+  Equity:     $   1003.80
+  Aportado:   $      0.00
+  P&L:        +0.38%
+Traceback (most recent call last):
+  File "D:\workspace\python\Botero\production\paper_trader.py", line 199, in <module>
+    run_daily()
+  File "D:\workspace\python\Botero\production\paper_trader.py", line 195, in run_daily
+    print(f"\n  Estado guardado \u2192 {LOG_FILE}")
+  File "C:\Users\lenovo\AppData\Local\Programs\Python\Python311\Lib\encodings\cp1252.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\u2192' in position 20: character maps to <undefined>
+
+========================================
+Botero Paper Trading � 2026-03-15 17:51
+========================================
+
+  Cash:       $    720.00
+  Posiciones: $    284.40
+  Equity:     $   1004.40
+  Aportado:   $      0.00
+  P&L:        +0.44%
+Traceback (most recent call last):
+  File "D:\workspace\python\Botero\production\paper_trader.py", line 199, in <module>
+    run_daily()
+  File "D:\workspace\python\Botero\production\paper_trader.py", line 195, in run_daily
+    print(f"\n  Estado guardado \u2192 {LOG_FILE}")
+  File "C:\Users\lenovo\AppData\Local\Programs\Python\Python311\Lib\encodings\cp1252.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\u2192' in position 20: character maps to <undefined>
+
+========================================
+Botero Paper Trading � 2026-03-15 18:15
+========================================
+
+  Cash:       $    720.00
+  Posiciones: $    285.94
+  Equity:     $   1005.94
+  Aportado:   $      0.00
+  P&L:        +0.59%
+
+  Estado guardado -> data\paper_trading\trades.json
+
+========================================
+Botero Paper Trading � 2026-03-15 19:10
+========================================
+
+  Cash:       $    720.00
+  Posiciones: $    285.29
+  Equity:     $   1005.29
+  Aportado:   $      0.00
+  P&L:        +0.53%
+
+  Estado guardado -> data\paper_trading\trades.json

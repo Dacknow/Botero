@@ -117,6 +117,14 @@
           </div>
 
           <div class="card">
+            <div class="card-header">
+              <span>Paper trader — VPS</span>
+              <span id="paper-trader-status" class="subtitle">Consultando estado...</span>
+            </div>
+            <div class="chart-wrap"><canvas id="chart-paper-trader"></canvas></div>
+          </div>
+
+          <div class="card">
             <div class="card-header">Posiciones actuales</div>
             <table>
               <thead>
@@ -174,6 +182,48 @@
           <div class="card" id="card-chart-compare" style="display: none">
             <div class="card-header">CAGR vs Sharpe por estrategia</div>
             <div class="chart-wrap"><canvas id="chart-compare"></canvas></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>Validación walk-forward</span>
+              <button
+                class="btn btn-primary btn-sm"
+                id="btn-walk-forward"
+                onclick="runWalkForward()"
+              >
+                Ejecutar walk-forward
+              </button>
+            </div>
+            <div id="walk-forward-results" class="card-body" style="display: none">
+              <div class="g2">
+                <div>
+                  <div class="compare-name">CAGR por ventana (%)</div>
+                  <div class="chart-wrap"><canvas id="chart-wf-cagr"></canvas></div>
+                </div>
+                <div>
+                  <div class="compare-name">Sharpe por ventana</div>
+                  <div class="chart-wrap"><canvas id="chart-wf-sharpe"></canvas></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>Distribución Monte Carlo</span>
+              <button
+                class="btn btn-primary btn-sm"
+                id="btn-montecarlo"
+                onclick="runMonteCarlo()"
+              >
+                Ejecutar simulación
+              </button>
+            </div>
+            <div id="montecarlo-results" class="card-body" style="display: none">
+              <div id="montecarlo-summary" class="subtitle"></div>
+              <div class="chart-wrap"><canvas id="chart-montecarlo"></canvas></div>
+            </div>
           </div>
 
           <div class="card">

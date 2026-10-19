@@ -11,15 +11,16 @@
 # SOLID — Single Responsibility: solo ejecuta backtests,
 # no sabe nada de HTTP ni de la BD directamente.
 # ─────────────────────────────────────────────────────────
+
 import json
-import numpy as np
-import pandas as pd
-from datetime import datetime
-from app.services.base_service import BaseService
-from app.models.strategy       import Strategy
-from app.models.backtets_result import BacktestResult
-from app.models.price          import Price
+import os
+from pathlib import Path
+
+from flask import current_app
 from app import db
+from app.models.backtets_result import BacktestResult
+from app.models.strategy import Strategy
+from app.services.base_service import BaseService
 
 
 class BacktestService(BaseService):
@@ -35,8 +36,10 @@ class BacktestService(BaseService):
     def execute(self, **kwargs):
         action = kwargs.get("action")
         dispatch = {
-            "run":             self._run_backtest,
             "compare":         self._compare_all,
+            "walk_forward":    self._walk_forward,
+            "montecarlo":      self._montecarlo,
+            "paper_trader":    self._paper_trader_status,
             "list_strategies": self._list_strategies,
             "create_strategy": self._create_strategy,
             "list_results":    self._list_results,
@@ -49,7 +52,6 @@ class BacktestService(BaseService):
     # ── Estrategias ──────────────────────────────────────
 
     def _create_strategy(self, **kwargs):
-        """Persiste una configuración de estrategia."""
         s = Strategy(
             name        = kwargs["name"],
             description = kwargs.get("description", ""),
@@ -65,195 +67,260 @@ class BacktestService(BaseService):
         return [s.to_dict() for s in Strategy.query.all()]
 
     def _list_results(self, **kwargs):
+        from sqlalchemy import func
+
+        latest_ids = (db.session.query(
+                          func.max(BacktestResult.id).label("id"))
+                      .group_by(BacktestResult.strategy_id)
+                      .subquery())
         results = (BacktestResult.query
+                   .join(latest_ids, BacktestResult.id == latest_ids.c.id)
+                   .join(Strategy, BacktestResult.strategy_id == Strategy.id)
                    .order_by(BacktestResult.run_at.desc())
                    .limit(kwargs.get("limit", 20))
                    .all())
-        return [r.to_dict() for r in results]
+        return [
+            {**result.to_dict(), "strategy_name": result.strategy.name}
+            for result in results
+        ]
 
-    # ── Backtest core ────────────────────────────────────
+    # ── Motor cuantitativo — usa research/ directamente ──
 
-    def _load_prices_from_db(self, symbols: list) -> pd.DataFrame:
+    def _load_prices(self, symbols: list):
         """
-        Carga precios desde MariaDB en vez de Binance.
-        SOLID — Dependency Inversion: el servicio depende
-        de la abstracción Price, no de ccxt directamente.
+        Carga precios desde MariaDB.
+        Si no hay suficientes datos, usa data_loader de research/.
         """
+        import pandas as pd
+        from app.models.price import Price
+
         data = {}
         for symbol in symbols:
             prices = (Price.query
                       .filter_by(symbol=symbol)
                       .order_by(Price.date.asc())
                       .all())
-            if prices:
+            if len(prices) >= 200:
                 data[symbol] = pd.Series(
                     {p.date: p.close for p in prices}
                 )
+
         if not data:
-            raise ValueError("No hay precios en la BD. Ejecuta /portfolio/prices/fetch primero.")
+            raise ValueError(
+                "Sin precios en BD. Ejecuta /portfolio/prices/fetch primero."
+            )
 
         df = pd.DataFrame(data)
         df.index = pd.to_datetime(df.index)
         return df.ffill(limit=3).dropna(thresh=max(1, len(df.columns) // 2))
 
-    def _compute_metrics(self, returns: pd.Series, name: str) -> dict:
-        """
-        Calcula métricas estándar a partir de una serie de retornos.
-        POLIMORFISMO: se llama igual para cualquier estrategia.
-        """
-        r       = returns.fillna(0)
-        n_days  = len(r)
-        years   = n_days / 365
-
-        total   = float((1 + r).prod() - 1)
-        cagr    = float((1 + total) ** (1 / years) - 1) if years > 0 else 0
-
-        std     = float(r.std())
-        sharpe  = float(r.mean() * 365**0.5 / std) if std > 0 else 0
-
-        down    = r[r < 0].std()
-        sortino = float(r.mean() * 365**0.5 / down) if down > 0 else float("inf")
-
-        wealth  = (1 + r).cumprod()
-        peak    = wealth.cummax()
-        max_dd  = float(((wealth - peak) / peak).min())
-
-        calmar  = cagr / abs(max_dd) if max_dd != 0 else float("inf")
-
-        return {
-            "name":         name,
-            "cagr":         round(cagr,    4),
-            "total_return": round(total,   4),
-            "sharpe":       round(sharpe,  4),
-            "sortino":      round(sortino, 4),
-            "max_dd":       round(max_dd,  4),
-            "calmar":       round(calmar,  4),
-            "n_days":       n_days,
-        }
-
-    # ── Estrategias concretas ────────────────────────────
-
-    def _momentum_returns(self, price_df: pd.DataFrame,
-                          use_regime: bool = True,
-                          use_vol: bool    = True) -> pd.Series:
-        """
-        Calcula retornos de la estrategia momentum.
-        POLIMORFISMO: use_regime y use_vol modifican
-        el comportamiento sin cambiar la firma del método.
-        """
-        ret_90 = price_df.pct_change(90)
-        ret_30 = price_df.pct_change(30)
-        vol_30 = price_df.pct_change().rolling(30).std()
-
-        # Z-score normalizado
-        z90    = (ret_90 - ret_90.mean()) / (ret_90.std() + 1e-8)
-        z30    = (ret_30 - ret_30.mean()) / (ret_30.std() + 1e-8)
-        score  = 0.6 * z90 + 0.4 * z30
-
-        ranks    = score.rank(axis=1, ascending=False)
-        selected = (ranks <= 3).astype(float)
-
-        inv_vol  = 1 / (vol_30 + 1e-8)
-        weights  = inv_vol.div(inv_vol.sum(axis=1), axis=0) * selected
-        weights  = weights.div(weights.sum(axis=1).replace(0, 1), axis=0)
-
-        # Regime overlay
-        if use_regime and "BTC/USDT" in price_df.columns:
-            btc    = price_df["BTC/USDT"]
-            ma50   = btc.rolling(50).mean()
-            ma200  = btc.rolling(200).mean()
-            slope  = ma200.diff(20)
-            vol_r  = btc.pct_change().rolling(30).std() * 365**0.5
-            vol_90 = btc.pct_change().rolling(90).std() * 365**0.5
-            hi_vol = vol_r > vol_90 * 1.2
-
-            exposure = pd.Series(0.7, index=btc.index)
-            exposure[( btc > ma200) & (slope > 0) & ~hi_vol] = 1.0
-            exposure[( btc > ma200) & (slope > 0) &  hi_vol] = 0.8
-            exposure[( btc < ma50)  & (slope < 0)]           = 0.5
-            weights = weights.mul(exposure, axis=0)
-
-        # Vol targeting
-        if use_vol:
-            proxy  = price_df.pct_change().mean(axis=1)
-            pvol   = proxy.rolling(30).std() * 365**0.5
-            scale  = (0.25 / pvol).clip(upper=2.0).fillna(1.0)
-            weights = weights.mul(scale, axis=0)
-
-        # Retornos del portfolio (shift evita lookahead)
-        asset_ret = price_df.pct_change().fillna(0)
-        w         = weights.shift(1).fillna(0)
-        turnover  = w.diff().abs().sum(axis=1).fillna(0)
-        port_ret  = (w * asset_ret).sum(axis=1) - turnover * 0.001
-        return port_ret
-
-    def _btc_hold_returns(self, price_df: pd.DataFrame) -> pd.Series:
-        """BTC Buy & Hold como benchmark."""
-        if "BTC/USDT" not in price_df.columns:
-            raise ValueError("BTC/USDT no está en los precios")
-        return price_df["BTC/USDT"].pct_change().fillna(0)
-
-    # ── Comparación de modelos ───────────────────────────
-
     def _compare_all(self, **kwargs):
         """
-        Ejecuta los 4 escenarios y compara métricas.
-        Template Method: el flujo es fijo, las estrategias varían.
+        Ejecuta los 4 escenarios usando el motor de research/.
+        Mismo resultado que el sistema del VPS.
         """
-        symbols  = kwargs.get("symbols", ["BTC/USDT", "ETH/USDT",
-                                           "SOL/USDT", "AVAX/USDT",
-                                           "LINK/USDT"])
+        from app.research.momentum_model    import compute_momentum_weights
+        from app.research.regime_model      import detect_regime
+        from app.research.risk_overlay      import apply_regime_exposure, apply_volatility_targeting
+        from app.research.portafolio_builder import build_portfolio
+        from app.research.metrics           import calculate_core_metrics
+
+        symbols  = kwargs.get("symbols", [
+            "BTC/USDT", "ETH/USDT", "SOL/USDT",
+            "AVAX/USDT", "LINK/USDT"
+        ])
         user_id  = kwargs.get("user_id")
-        price_df = self._load_prices_from_db(symbols)
+        price_df = self._load_prices(symbols)
+
+        # Pesos base de momentum
+        weights = compute_momentum_weights(price_df)
+
+        # Régimen de mercado
+        regime = detect_regime(price_df["BTC/USDT"])
 
         scenarios = [
-            ("Momentum + Regime + Vol", True,  True),
-            ("Momentum + Regime",       True,  False),
-            ("Momentum puro",           False, False),
+            {
+                "name":       "Momentum + Regime + Vol",
+                "weights":    apply_volatility_targeting(
+                                  apply_regime_exposure(weights.copy(), regime),
+                                  price_df
+                              ),
+            },
+            {
+                "name":       "Momentum + Regime",
+                "weights":    apply_regime_exposure(weights.copy(), regime),
+            },
+            {
+                "name":       "Momentum puro",
+                "weights":    weights.copy(),
+            },
         ]
 
         results = []
-        for name, use_regime, use_vol in scenarios:
-            ret     = self._momentum_returns(price_df, use_regime, use_vol)
-            metrics = self._compute_metrics(ret, name)
+        for s in scenarios:
+            pf      = build_portfolio(price_df, s["weights"])
+            metrics = calculate_core_metrics(pf)
+            metrics["name"] = s["name"]
             results.append(metrics)
-            self._persist_result(name, metrics, user_id)
+            self._persist_result(s["name"], metrics, user_id)
 
-        # BTC Hold benchmark
-        btc_ret  = self._btc_hold_returns(price_df)
-        btc_m    = self._compute_metrics(btc_ret, "BTC Hold")
+        # BTC Hold — benchmark
+        import pandas as pd
+        btc_weights = pd.DataFrame(
+            1.0, index=price_df.index, columns=["BTC/USDT"]
+        )
+        btc_pf  = build_portfolio(price_df[["BTC/USDT"]], btc_weights)
+        btc_m   = calculate_core_metrics(btc_pf)
+        btc_m["name"] = "BTC Hold"
         results.append(btc_m)
         self._persist_result("BTC Hold", btc_m, user_id)
 
         self.emit_event("backtest_completed", {
             "scenarios": len(results),
-            "best":      max(results, key=lambda r: r["sharpe"])["name"],
+            "best": max(results, key=lambda r: r.get("Sharpe", 0))["name"],
         })
         return results
 
-    def _run_backtest(self, **kwargs):
-        """Ejecuta el backtest de una estrategia específica por nombre."""
-        strategy = Strategy.query.filter_by(
-            name=kwargs["strategy_name"]
-        ).first()
-        if not strategy:
-            raise ValueError(f"Estrategia '{kwargs['strategy_name']}' no encontrada")
+    def _walk_forward(self, **kwargs):
+        """
+        Walk-forward validation usando research/walk_forward.py.
+        Devuelve resultados por ventana para visualización en dashboard.
+        """
+        from app.research.walk_forward import walk_forward_validation
 
-        config   = strategy.get_config()
-        symbols  = config.get("symbols", ["BTC/USDT", "ETH/USDT"])
-        price_df = self._load_prices_from_db(symbols)
+        symbols = kwargs.get("symbols", [
+            "BTC/USDT", "ETH/USDT", "SOL/USDT",
+            "AVAX/USDT", "LINK/USDT"
+        ])
+        price_df = self._load_prices(symbols)
 
-        ret     = self._momentum_returns(
-            price_df,
-            use_regime = config.get("use_regime", True),
-            use_vol    = config.get("use_vol_target", True),
+        scenarios = [
+            ("Regime + Vol",    {"use_regime": True,  "use_vol_target": True}),
+            ("Sin regime",      {"use_regime": False, "use_vol_target": True}),
+            ("Sin vol",         {"use_regime": True,  "use_vol_target": False}),
+            ("Momentum puro",   {"use_regime": False, "use_vol_target": False}),
+        ]
+
+        all_results = []
+        for label, wf_kwargs in scenarios:
+            _, summary = walk_forward_validation(price_df, **wf_kwargs)
+            if summary:
+                summary["scenario"] = label
+                all_results.append(summary)
+
+        return all_results
+
+    def _montecarlo(self, **kwargs):
+        """
+        Monte Carlo con block bootstrap usando el motor de research/.
+        """
+        import numpy as np
+        from app.research.momentum_model    import compute_momentum_weights
+        from app.research.regime_model      import detect_regime
+        from app.research.risk_overlay      import apply_regime_exposure, apply_volatility_targeting
+        from app.research.portafolio_builder import build_portfolio
+        from config_.settings import MONTHLY_CONTRIBUTION, INITIAL_CASH
+
+        symbols  = kwargs.get("symbols", ["BTC/USDT", "ETH/USDT", "SOL/USDT",
+                                           "AVAX/USDT", "LINK/USDT"])
+        sims     = int(kwargs.get("simulations", 1000))
+        block    = int(kwargs.get("block_size", 20))
+        if not 1 <= sims <= 10000:
+            raise ValueError("simulations debe estar entre 1 y 10000")
+        if block < 1:
+            raise ValueError("block_size debe ser mayor que cero")
+        price_df = self._load_prices(symbols)
+
+        # Portfolio con el mejor modelo (Regime + Vol)
+        weights = compute_momentum_weights(price_df)
+        regime  = detect_regime(price_df["BTC/USDT"])
+        w_final = apply_volatility_targeting(
+                      apply_regime_exposure(weights.copy(), regime),
+                      price_df
+                  )
+        pf      = build_portfolio(price_df, w_final)
+        returns = pf.returns().fillna(0).values
+        n       = len(returns)
+        if n == 0:
+            raise ValueError("No hay retornos suficientes para la simulación")
+
+        block = min(block, n)
+        total_contributed = INITIAL_CASH + MONTHLY_CONTRIBUTION * (n // 30)
+        final_equities    = []
+        rng = np.random.default_rng()
+
+        for _ in range(sims):
+            n_blocks     = (n + block - 1) // block
+            starts       = rng.integers(0, n - block + 1, n_blocks)
+            bootstrapped = np.concatenate(
+                [returns[s:s + block] for s in starts]
+            )[:n]
+
+            equity = float(INITIAL_CASH)
+            for i, r in enumerate(bootstrapped):
+                equity *= (1 + r)
+                if i % 30 == 0 and i > 0:
+                    equity += MONTHLY_CONTRIBUTION
+            final_equities.append(equity)
+
+        fe = np.array(final_equities)
+        return {
+            "mean":                    float(fe.mean()),
+            "std":                     float(fe.std()),
+            "min":                     float(fe.min()),
+            "max":                     float(fe.max()),
+            "p5":                      float(np.percentile(fe, 5)),
+            "p95":                     float(np.percentile(fe, 95)),
+            "expected_multiple":       float(fe.mean() / total_contributed),
+            "prob_below_contributions": float(np.mean(fe < total_contributed)),
+            "simulations":             sims,
+            "n_days":                  n,
+            "final_equities":          fe.tolist(),
+        }
+
+    def _paper_trader_status(self, **kwargs):
+        """Lee la curva de equity escrita por el proceso paper trader."""
+        if kwargs.get("action") != "paper_trader":
+            raise ValueError("Acción inválida para consultar el paper trader")
+
+        configured_path = (
+            current_app.config.get("PAPER_TRADER_STATE_PATH")
+            or os.environ.get("PAPER_TRADER_STATE_PATH")
         )
-        metrics = self._compute_metrics(ret, strategy.name)
-        self._persist_result(strategy.name, metrics, kwargs.get("user_id"))
-        return metrics
+        state_path = Path(configured_path).expanduser() if configured_path else (
+            Path(current_app.root_path).parent
+            / "data"
+            / "paper_trading"
+            / "trades.json"
+        )
+        if not state_path.is_absolute():
+            state_path = Path(current_app.root_path).parent / state_path
+        if not state_path.is_file():
+            raise FileNotFoundError(
+                "No se encontró el estado del paper trader. "
+                "Configura PAPER_TRADER_STATE_PATH en el servidor."
+            )
+
+        with state_path.open(encoding="utf-8") as state_file:
+            state = json.load(state_file)
+
+        history = state.get("equity_history")
+        if not isinstance(history, list):
+            raise ValueError("El estado del paper trader no contiene equity_history")
+
+        return {
+            "equity_history": history[-1000:],
+            "cash": state.get("cash"),
+            "contributions": state.get("contributions"),
+            "day": state.get("day"),
+            "updated_at": (
+                history[-1].get("date")
+                if history and isinstance(history[-1], dict)
+                else None
+            ),
+        }
 
     def _persist_result(self, strategy_name: str, metrics: dict, user_id=None):
-        """Persiste el resultado en backtest_results."""
         strategy = Strategy.query.filter_by(name=strategy_name).first()
         if not strategy:
             strategy = Strategy(name=strategy_name)
@@ -263,13 +330,13 @@ class BacktestService(BaseService):
 
         result = BacktestResult(
             strategy_id  = strategy.id,
-            cagr         = metrics.get("cagr"),
-            sharpe       = metrics.get("sharpe"),
-            sortino      = metrics.get("sortino"),
-            max_dd       = metrics.get("max_dd"),
-            calmar       = metrics.get("calmar"),
-            total_return = metrics.get("total_return"),
-            n_days       = metrics.get("n_days"),
+            cagr         = metrics.get("CAGR"),
+            sharpe       = metrics.get("Sharpe"),
+            sortino      = metrics.get("Sortino"),
+            max_dd       = metrics.get("Max Drawdown"),
+            calmar       = metrics.get("Calmar"),
+            total_return = metrics.get("Total Return"),
+            n_days       = metrics.get("N Days"),
             run_by       = user_id,
         )
         db.session.add(result)

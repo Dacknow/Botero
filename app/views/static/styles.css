@@ -403,3 +403,55 @@ gap: 12px;
 font-size: 13px;
 color: #64748b;
 }
+
+@media (max-width: 900px) {
+  .metrics {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .compare-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .g2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .app {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: 100%;
+    padding: 12px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .logo {
+    width: 100%;
+    padding: 4px 8px 12px;
+    margin-bottom: 4px;
+  }
+  .nav-group {
+    display: none;
+  }
+  .nav-item {
+    padding: 8px 10px;
+    margin: 0;
+  }
+  .main {
+    padding: 20px 14px;
+  }
+  .metrics,
+  .compare-grid,
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .card-header {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .login-box {
+    width: calc(100% - 32px);
+  }
+}
