@@ -60,7 +60,7 @@ def build_portfolio(price_df: pd.DataFrame,
                .reindex(columns=price_df.columns)
                .fillna(0.0))
 
-    asset_returns = price_df.pct_change().fillna(0.0)
+    asset_returns = price_df.pct_change(fill_method=None).fillna(0.0)
 
     # shift(1): usamos pesos calculados con precios de AYER
     w = weights.shift(1).fillna(0.0)

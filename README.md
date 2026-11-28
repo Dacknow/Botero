@@ -47,7 +47,7 @@ La app usa JWT para proteger rutas. Los usuarios pueden registrarse, iniciar ses
 Roles base creados al iniciar la app:
 
 - `admin`
-- `user`
+- `user` (lectura y gestión de sus propios portafolios)
 
 Permisos granulares como:
 
@@ -69,6 +69,18 @@ Funciones relevantes:
 - cálculo de valor total y equity
 - registro de historial de equity
 - consulta de precios
+- registro de acciones y ETF, con históricos de Yahoo Finance y divisa USD
+- ejecución simulada de órdenes según el modelo cuantitativo Momentum + Régimen + Volatilidad
+
+La ejecución del modelo está disponible únicamente para portafolios `paper`.
+Usa los precios diarios persistidos (mínimo 200 por símbolo), toma decisiones
+con la señal calculada al cierre anterior y ejecuta al último cierre guardado.
+El universo predeterminado es BTC/USDT, ETH/USDT, SOL/USDT, AVAX/USDT y
+LINK/USDT; las posiciones existentes también se incluyen para poder rebalancear.
+Las compras/ventas y comisiones se guardan como órdenes del portafolio. No se
+envían órdenes a un exchange. La ejecución automática actual sigue limitada a
+cripto; las acciones y ETF se pueden probar por backtest y añadir como posiciones
+manuales.
 
 ### 3. Señales del mercado
 
@@ -234,12 +246,30 @@ GET /portfolio/
 POST /portfolio/
 GET /portfolio/<portfolio_id>
 POST /portfolio/<portfolio_id>/positions
+POST /portfolio/<portfolio_id>/execute
+GET  /portfolio/<portfolio_id>/orders
 POST /portfolio/prices/fetch
 GET /portfolio/prices/latest
 GET /portfolio/prices/<symbol>
+GET  /portfolio/assets
+POST /portfolio/assets
 POST /portfolio/<portfolio_id>/equity
 GET /portfolio/<portfolio_id>/history
 ```
+
+Las acciones y ETF se registran con `POST /portfolio/assets`, enviando
+`{"symbol":"AAPL","asset_type":"stock"}` o
+`{"symbol":"SPY","asset_type":"etf"}`. Luego se carga el histórico con
+`POST /portfolio/prices/fetch` y `{"symbols":["AAPL"],"since_date":"2018-01-01"}`.
+En el dashboard se pueden ingresar varios símbolos separados por coma; el tipo
+seleccionado se aplica a todos, cada resultado se informa individualmente y los
+activos con datos cargados se agregan al campo de backtest.
+Cripto continúa usando Binance/CCXT; acciones y ETF usan Yahoo Finance con
+precios ajustados por splits y dividendos. La comparación, walk-forward y Monte
+Carlo aceptan la lista `symbols` para probar instrumentos registrados que
+tengan al menos 200 observaciones diarias.
+No se deben mezclar cripto y acciones/ETF en una misma ejecución, porque sus
+calendarios de negociación (365/252 días) son distintos.
 
 ### Backtesting
 

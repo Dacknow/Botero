@@ -9,36 +9,26 @@ exchange = getattr(ccxt, RESEARCH_EXCHANGE)()  # binance para investigación
 CACHE_DIR = Path("data/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-def get_data(symbol: str, since_date: str = "2018-01-01") -> pd.Series:
-    cache_file = CACHE_DIR / f"{symbol.replace('/', '_')}_{TIMEFRAME}.csv"
+def get_data_from_db(symbol: str, since_date: str = "2018-01-01") -> pd.Series | None:
+    from flask import has_app_context
+    if not has_app_context():
+        return None
+    from app.models.asset import Asset
+    from app.models.price import Price
 
-    if cache_file.exists():
-        cached = pd.read_csv(cache_file, index_col=0, parse_dates=True)["close"]
-        last_cached = cached.index[-1]
-        since_ms = int(last_cached.timestamp() * 1000) + 86_400_000  # +1 día
-        new_bars = _paginate(symbol, since_ms)
+    asset = Asset.query.filter_by(symbol=symbol.strip().upper()).first()
+    if not asset:
+        return None
 
-        if new_bars:
-            new_series = _to_series(new_bars)
-            full = pd.concat([cached, new_series])
-            full = full[~full.index.duplicated(keep="last")]
-            full.to_frame("close").to_csv(cache_file)
-            print(f"  {symbol}: {len(cached)} cached + {len(new_series)} nuevas = {len(full)} días")
-            return full
+    rows = (
+        Price.query.filter(Price.asset_id == asset.id, Price.date >= since_date)
+        .order_by(Price.date.asc())
+        .all()
+    )
+    if not rows:
+        return None
 
-        print(f"  {symbol}: {len(cached)} días (caché al día)")
-        return cached
-
-    # Primera descarga completa
-    since_ms = int(pd.Timestamp(since_date).timestamp() * 1000)
-    bars = _paginate(symbol, since_ms)
-
-    if not bars:
-        raise ValueError(f"Sin datos para {symbol}")
-
-    series = _to_series(bars)
-    series.to_frame("close").to_csv(cache_file)
-    print(f"  {symbol}: {len(series)} días descargados desde {since_date}")
+    series = pd.Series({pd.Timestamp(r.date): float(r.close) for r in rows}, name="close")
     return series
 
 
@@ -79,7 +69,7 @@ def load_universe(since_date: str = "2018-01-01",
 
     for symbol in SYMBOLS:
         try:
-            series = get_data(symbol, since_date=since_date)
+            series = get_data_from_db(symbol, since_date=since_date)
             if len(series) >= min_history_days:
                 data[symbol] = series
             else:

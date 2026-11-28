@@ -6,7 +6,7 @@
 # excluir el password hash de la respuesta.
 # ─────────────────────────────────────────────────────────
 from datetime import datetime
-from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.security import generate_password_hash, check_password_hash 
 from app import db
 from app.models.base import CRUDMixin
 
@@ -31,7 +31,7 @@ class User(db.Model, CRUDMixin):
 
     def check_password(self, raw_password):
         """Verifica el password contra el hash guardado."""
-        return check_password_hash(self.password, raw_password)
+        return check_password_hash(self.password, raw_password) 
 
     def to_dict(self):
         """

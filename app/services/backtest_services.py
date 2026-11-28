@@ -14,6 +14,7 @@
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from flask import current_app
@@ -21,6 +22,7 @@ from app import db
 from app.models.backtets_result import BacktestResult
 from app.models.strategy import Strategy
 from app.services.base_service import BaseService
+from app.research.market_calendar import resolve_market_params
 
 
 class BacktestService(BaseService):
@@ -69,16 +71,18 @@ class BacktestService(BaseService):
     def _list_results(self, **kwargs):
         from sqlalchemy import func
 
-        latest_ids = (db.session.query(
-                          func.max(BacktestResult.id).label("id"))
-                      .group_by(BacktestResult.strategy_id)
-                      .subquery())
-        results = (BacktestResult.query
-                   .join(latest_ids, BacktestResult.id == latest_ids.c.id)
-                   .join(Strategy, BacktestResult.strategy_id == Strategy.id)
-                   .order_by(BacktestResult.run_at.desc())
-                   .limit(kwargs.get("limit", 20))
-                   .all())
+        latest_ids = (
+            db.session.query(func.max(BacktestResult.id).label("id"))
+            .group_by(BacktestResult.strategy_id)
+            .subquery()
+        )
+        results = (
+            BacktestResult.query.join(latest_ids, BacktestResult.id == latest_ids.c.id)
+            .join(Strategy, BacktestResult.strategy_id == Strategy.id)
+            .order_by(BacktestResult.run_at.desc())
+            .limit(kwargs.get("limit", 20))
+            .all()
+        )
         return [
             {**result.to_dict(), "strategy_name": result.strategy.name}
             for result in results
@@ -86,39 +90,95 @@ class BacktestService(BaseService):
 
     # ── Motor cuantitativo — usa research/ directamente ──
 
-    def _load_prices(self, symbols: list):
+    # def _load_prices(self, symbols: list):
+    #     """
+    #     Carga precios desde MariaDB en una sola consulta usando Asset.
+    #     """
+    #     import pandas as pd
+
+    #     clean_symbols = [s.strip().upper() for s in symbols if str(s).strip()]
+    #     assets = Asset.query.filter(Asset.symbol.in_(clean_symbols)).all()
+    #     if not assets:
+    #         raise ValueError(
+    #             "Sin precios en BD. Ejecuta /portfolio/prices/fetch primero."
+    #         )
+
+    #     asset_map = {a.id: a.symbol for a in assets}
+    #     rows = (
+    #         db.session.query(Price.asset_id, Price.date, Price.close)
+    #         .filter(Price.asset_id.in_(asset_map.keys()))
+    #         .order_by(Price.date.asc())
+    #         .all()
+    #     )
+
+    #     grouped: dict[str, dict] = {sym: {} for sym in asset_map.values()}
+    #     for asset_id, price_date, close in rows:
+    #         grouped[asset_map[asset_id]][price_date] = float(close)
+
+    #     data = {
+    #         sym: pd.Series(series_dict)
+    #         for sym, series_dict in grouped.items()
+    #         if len(series_dict) >= 200
+    #     }
+
+    #     if not data:
+    #         raise ValueError(
+    #             "Sin precios suficientes (>=200 días) en BD. Ejecuta /portfolio/prices/fetch primero."
+    #         )
+
+    #     df = pd.DataFrame(data)
+    #     df.index = pd.to_datetime(df.index)
+    #     return df.ffill(limit=3).dropna(thresh=max(1, len(df.columns) // 2))
+
+    def _load_prices(self, symbols: list, min_days: int = 200):
         """
-        Carga precios desde MariaDB.
-        Si no hay suficientes datos, usa data_loader de research/.
+        Carga TODOS los registros históricos disponibles en MariaDB
+        sin límite de fecha, usando consulta ligera (sin instanciar ORM)
+        y preservando el historial largo aunque algunos activos sean más recientes.
         """
         import pandas as pd
+        from sqlalchemy import select
+        from app.models.asset import Asset
         from app.models.price import Price
 
-        data = {}
-        for symbol in symbols:
-            prices = (Price.query
-                      .filter_by(symbol=symbol)
-                      .order_by(Price.date.asc())
-                      .all())
-            if len(prices) >= 200:
-                data[symbol] = pd.Series(
-                    {p.date: p.close for p in prices}
-                )
+        clean_symbols = [s.strip().upper() for s in symbols if str(s).strip()]
 
-        if not data:
+        stmt = (
+            select(Asset.symbol, Price.date, Price.close)
+            .join(Price, Price.asset_id == Asset.id)
+            .where(Asset.symbol.in_(clean_symbols))
+            .order_by(Price.date.asc())
+        )
+        rows = db.session.execute(stmt).all()
+
+        if not rows:
             raise ValueError(
                 "Sin precios en BD. Ejecuta /portfolio/prices/fetch primero."
             )
 
-        df = pd.DataFrame(data)
+        # Construcción directa en DataFrame mediante pivot (mucho más rápido que bucles de Series)
+        raw_df = pd.DataFrame(rows, columns=["symbol", "date", "close"])
+        raw_df["close"] = raw_df["close"].astype(float)
+
+        df = raw_df.pivot(index="date", columns="symbol", values="close")
         df.index = pd.to_datetime(df.index)
-        return df.ffill(limit=3).dropna(thresh=max(1, len(df.columns) // 2))
+        df = df.sort_index()
+
+        # Filtrar solo activos que cumplan el mínimo histórico individual
+        valid_cols = [col for col in df.columns if df[col].count() >= min_days]
+        if not valid_cols:
+            raise ValueError(
+                f"Ningún activo alcanza el mínimo de {min_days} registros diarios en BD."
+            )
+
+        df = df[valid_cols]
+
+        # Rellenar solo huecos cortos (fines de semana/mantenimientos <= 3 días)
+        # SIN borrar filas antiguas donde activos nuevos aún no existían (NaN antes de su IPO/listado)
+        df = df.ffill(limit=3)
+        return df
 
     def _compare_all(self, **kwargs):
-        """
-        Ejecuta los 4 escenarios usando el motor de research/.
-        Mismo resultado que el sistema del VPS.
-        """
         from app.research.momentum_model    import compute_momentum_weights
         from app.research.regime_model      import detect_regime
         from app.research.risk_overlay      import apply_regime_exposure, apply_volatility_targeting
@@ -132,48 +192,55 @@ class BacktestService(BaseService):
         user_id  = kwargs.get("user_id")
         price_df = self._load_prices(symbols)
 
-        # Pesos base de momentum
         weights = compute_momentum_weights(price_df)
-
-        # Régimen de mercado
-        regime = detect_regime(price_df["BTC/USDT"])
+        benchmark_symbol, trading_days = self._resolve_market_params(
+            list(price_df.columns)
+        )
+        regime = detect_regime(price_df[benchmark_symbol], trading_days)
 
         scenarios = [
             {
-                "name":       "Momentum + Regime + Vol",
-                "weights":    apply_volatility_targeting(
-                                  apply_regime_exposure(weights.copy(), regime),
-                                  price_df
-                              ),
+                "name":    "Momentum + Regime + Vol",
+                "weights": apply_volatility_targeting(
+                               apply_regime_exposure(weights.copy(), regime),
+                               price_df
+                           ),
             },
             {
-                "name":       "Momentum + Regime",
-                "weights":    apply_regime_exposure(weights.copy(), regime),
+                "name":    "Momentum + Regime",
+                "weights": apply_regime_exposure(weights.copy(), regime),
             },
             {
-                "name":       "Momentum puro",
-                "weights":    weights.copy(),
+                "name":    "Momentum puro",
+                "weights": weights.copy(),
             },
         ]
 
         results = []
         for s in scenarios:
             pf      = build_portfolio(price_df, s["weights"])
-            metrics = calculate_core_metrics(pf)
+            metrics = calculate_core_metrics(pf, trading_days=trading_days)
             metrics["name"] = s["name"]
             results.append(metrics)
             self._persist_result(s["name"], metrics, user_id)
 
-        # BTC Hold — benchmark
         import pandas as pd
-        btc_weights = pd.DataFrame(
-            1.0, index=price_df.index, columns=["BTC/USDT"]
+        benchmark_weights = pd.DataFrame(
+            1.0, index=price_df.index, columns=[benchmark_symbol]
         )
-        btc_pf  = build_portfolio(price_df[["BTC/USDT"]], btc_weights)
-        btc_m   = calculate_core_metrics(btc_pf)
-        btc_m["name"] = "BTC Hold"
-        results.append(btc_m)
-        self._persist_result("BTC Hold", btc_m, user_id)
+        benchmark_pf = build_portfolio(
+            price_df[[benchmark_symbol]], benchmark_weights
+        )
+        benchmark_metrics = calculate_core_metrics(
+            benchmark_pf, trading_days=trading_days
+        )
+        benchmark_metrics["name"] = (
+            "BTC Hold"
+            if benchmark_symbol == "BTC/USDT"
+            else f"{benchmark_symbol} Hold"
+        )
+        results.append(benchmark_metrics)
+        self._persist_result(benchmark_metrics["name"], benchmark_metrics, user_id)
 
         self.emit_event("backtest_completed", {
             "scenarios": len(results),
@@ -182,10 +249,6 @@ class BacktestService(BaseService):
         return results
 
     def _walk_forward(self, **kwargs):
-        """
-        Walk-forward validation usando research/walk_forward.py.
-        Devuelve resultados por ventana para visualización en dashboard.
-        """
         from app.research.walk_forward import walk_forward_validation
 
         symbols = kwargs.get("symbols", [
@@ -195,10 +258,10 @@ class BacktestService(BaseService):
         price_df = self._load_prices(symbols)
 
         scenarios = [
-            ("Regime + Vol",    {"use_regime": True,  "use_vol_target": True}),
-            ("Sin regime",      {"use_regime": False, "use_vol_target": True}),
-            ("Sin vol",         {"use_regime": True,  "use_vol_target": False}),
-            ("Momentum puro",   {"use_regime": False, "use_vol_target": False}),
+            ("Regime + Vol",  {"use_regime": True,  "use_vol_target": True}),
+            ("Sin regime",    {"use_regime": False, "use_vol_target": True}),
+            ("Sin vol",       {"use_regime": True,  "use_vol_target": False}),
+            ("Momentum puro", {"use_regime": False, "use_vol_target": False}),
         ]
 
         all_results = []
@@ -211,9 +274,6 @@ class BacktestService(BaseService):
         return all_results
 
     def _montecarlo(self, **kwargs):
-        """
-        Monte Carlo con block bootstrap usando el motor de research/.
-        """
         import numpy as np
         from app.research.momentum_model    import compute_momentum_weights
         from app.research.regime_model      import detect_regime
@@ -231,9 +291,11 @@ class BacktestService(BaseService):
             raise ValueError("block_size debe ser mayor que cero")
         price_df = self._load_prices(symbols)
 
-        # Portfolio con el mejor modelo (Regime + Vol)
         weights = compute_momentum_weights(price_df)
-        regime  = detect_regime(price_df["BTC/USDT"])
+        benchmark_symbol, trading_days = self._resolve_market_params(
+            list(price_df.columns)
+        )
+        regime = detect_regime(price_df[benchmark_symbol], trading_days)
         w_final = apply_volatility_targeting(
                       apply_regime_exposure(weights.copy(), regime),
                       price_df
@@ -265,21 +327,20 @@ class BacktestService(BaseService):
 
         fe = np.array(final_equities)
         return {
-            "mean":                    float(fe.mean()),
-            "std":                     float(fe.std()),
-            "min":                     float(fe.min()),
-            "max":                     float(fe.max()),
-            "p5":                      float(np.percentile(fe, 5)),
-            "p95":                     float(np.percentile(fe, 95)),
-            "expected_multiple":       float(fe.mean() / total_contributed),
+            "mean":                     float(fe.mean()),
+            "std":                      float(fe.std()),
+            "min":                      float(fe.min()),
+            "max":                      float(fe.max()),
+            "p5":                       float(np.percentile(fe, 5)),
+            "p95":                      float(np.percentile(fe, 95)),
+            "expected_multiple":        float(fe.mean() / total_contributed),
             "prob_below_contributions": float(np.mean(fe < total_contributed)),
-            "simulations":             sims,
-            "n_days":                  n,
-            "final_equities":          fe.tolist(),
+            "simulations":              sims,
+            "n_days":                   n,
+            "final_equities":           fe.tolist(),
         }
 
     def _paper_trader_status(self, **kwargs):
-        """Lee la curva de equity escrita por el proceso paper trader."""
         if kwargs.get("action") != "paper_trader":
             raise ValueError("Acción inválida para consultar el paper trader")
 
@@ -320,24 +381,34 @@ class BacktestService(BaseService):
             ),
         }
 
+    @staticmethod
+    def _to_decimal(val, places: int = 4):
+        if val is None:
+            return None
+        return Decimal(str(round(float(val), places)))
+
     def _persist_result(self, strategy_name: str, metrics: dict, user_id=None):
         strategy = Strategy.query.filter_by(name=strategy_name).first()
         if not strategy:
             strategy = Strategy(name=strategy_name)
             strategy.set_config({})
             db.session.add(strategy)
-            db.session.commit()
+            db.session.flush()
 
         result = BacktestResult(
             strategy_id  = strategy.id,
-            cagr         = metrics.get("CAGR"),
-            sharpe       = metrics.get("Sharpe"),
-            sortino      = metrics.get("Sortino"),
-            max_dd       = metrics.get("Max Drawdown"),
-            calmar       = metrics.get("Calmar"),
-            total_return = metrics.get("Total Return"),
+            cagr         = self._to_decimal(metrics.get("CAGR"), 4),
+            sharpe       = self._to_decimal(metrics.get("Sharpe"), 4),
+            sortino      = self._to_decimal(metrics.get("Sortino"), 4),
+            max_dd       = self._to_decimal(metrics.get("Max Drawdown"), 4),
+            calmar       = self._to_decimal(metrics.get("Calmar"), 4),
+            total_return = self._to_decimal(metrics.get("Total Return"), 4),
             n_days       = metrics.get("N Days"),
             run_by       = user_id,
         )
         db.session.add(result)
         db.session.commit()
+
+    @staticmethod
+    def _resolve_market_params(symbols: list[str]) -> tuple[str, int]:
+        return resolve_market_params(symbols)

@@ -3,6 +3,7 @@
 # Modelo Strategy — configuración persistida de una estrategia.
 # Guarda los parámetros en JSON para máxima flexibilidad.
 # ─────────────────────────────────────────────────────────
+# app/models/strategy.py
 import json
 from datetime import datetime
 from app import db
@@ -12,26 +13,24 @@ from app.models.base import CRUDMixin
 class Strategy(db.Model, CRUDMixin):
     __tablename__ = "strategies"
 
-    id          = db.Column(db.Integer,  primary_key=True)
+    id          = db.Column(db.Integer, primary_key=True)
     name        = db.Column(db.String(100), unique=True, nullable=False)
     description = db.Column(db.Text)
-    # Configuración en JSON — flexible, no necesita columnas fijas
-    # Ej: {"use_regime": true, "use_vol_target": true, "top_n": 3}
-    config      = db.Column(db.Text,     nullable=False, default="{}")
-    created_by  = db.Column(db.Integer,  db.ForeignKey("users.id"))
-    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
-    active      = db.Column(db.Boolean,  default=True)
+    config      = db.Column(db.JSON, nullable=False, default=dict)
+    created_by  = db.Column(db.Integer, db.ForeignKey("users.id"))
+    created_at  = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    active      = db.Column(db.Boolean, nullable=False, default=True)
 
-    # Relación con resultados de backtest
     backtest_results = db.relationship("BacktestResult", back_populates="strategy")
+    orders           = db.relationship("PortfolioOrder", back_populates="strategy_rel")
 
     def get_config(self) -> dict:
-        """Deserializa el JSON de configuración."""
-        return json.loads(self.config)
+        if isinstance(self.config, str):
+            return json.loads(self.config)
+        return self.config or {}
 
     def set_config(self, config: dict):
-        """Serializa la configuración a JSON."""
-        self.config = json.dumps(config)
+        self.config = config
 
     def to_dict(self):
         return {

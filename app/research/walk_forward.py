@@ -8,6 +8,7 @@ from app.research.regime_model      import detect_regime
 from app.research.portafolio_builder import build_portfolio
 from app.research.metrics           import calculate_core_metrics
 from app.research.risk_overlay      import apply_volatility_targeting, apply_regime_exposure
+from app.research.market_calendar  import resolve_market_params
 
 
 def walk_forward_validation(price_df,
@@ -16,6 +17,9 @@ def walk_forward_validation(price_df,
                              step_ratio=0.05,   # ← nuevo: avanza 10% cada vez
                              use_regime=True,
                              use_vol_target=True):
+    benchmark_symbol, trading_days = resolve_market_params(
+        list(price_df.columns)
+    )
     total_len  = len(price_df)
     train_days = int(total_len * train_ratio)
     test_days  = int(total_len * test_ratio)
@@ -68,9 +72,13 @@ def walk_forward_validation(price_df,
 
         # ── Regime overlay ───────────────────────────────────────────────
         if use_regime:
-            btc_ctx      = pd.concat([train_slice["BTC/USDT"].tail(250),
-                                      test_slice["BTC/USDT"]])
-            regime_full  = detect_regime(btc_ctx)
+            benchmark_ctx = pd.concat([
+                train_slice[benchmark_symbol].tail(250),
+                test_slice[benchmark_symbol],
+            ])
+            regime_full = detect_regime(
+                benchmark_ctx, trading_days=trading_days
+            )
             regime_test  = regime_full.reindex(test_slice.index).fillna("sideways")
             weights_test = apply_regime_exposure(weights_test, regime_test)
 
@@ -82,7 +90,7 @@ def walk_forward_validation(price_df,
             continue
 
         pf      = build_portfolio(test_slice, weights_test)
-        metrics = calculate_core_metrics(pf)
+        metrics = calculate_core_metrics(pf, trading_days=trading_days)
         results.append(metrics)
 
         train_end += step_days

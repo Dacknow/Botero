@@ -130,6 +130,7 @@
               <thead>
                 <tr>
                   <th>Activo</th>
+                  <th>Tipo</th>
                   <th>Unidades</th>
                   <th>Precio entrada</th>
                   <th>Valor</th>
@@ -137,7 +138,7 @@
               </thead>
               <tbody id="t-positions">
                 <tr>
-                  <td colspan="4" style="color: #64748b; text-align: center">
+                  <td colspan="5" style="color: #64748b; text-align: center">
                     Sin posiciones
                   </td>
                 </tr>
@@ -165,6 +166,16 @@
               </button>
             </div>
             <div class="card-body">
+              <div class="form-group">
+                <label>Símbolos para probar (separados por coma)</label>
+                <input
+                  type="text"
+                  id="bt-symbols"
+                  value="BTC/USDT, ETH/USDT"
+                  placeholder="AAPL, MSFT o SPY"
+                />
+                <small>Los símbolos deben tener precios cargados. Prueba cripto por separado de acciones/ETF; sus calendarios son distintos.</small>
+              </div>
               <div
                 id="compare-loading"
                 style="display: none; color: #64748b; font-size: 13px"
@@ -307,6 +318,53 @@
         <div id="section-portfolio" class="section">
           <h2>Portafolio</h2>
           <br />
+          <div class="card">
+            <div class="card-header">
+              <span>Precios históricos para el modelo (mínimo 200 días)</span>
+              <button class="btn btn-ghost btn-sm" onclick="fetchModelPrices()">
+                Cargar precios
+              </button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header">Preparar acción o ETF para probar</div>
+            <div class="card-body">
+              <div class="form-grid">
+                <div class="form-group">
+                  <label>Símbolos (separados por coma)</label>
+                  <input
+                    type="text"
+                    id="asset-symbol"
+                    placeholder="AAPL, MSFT, NVDA"
+                  />
+                </div>
+                <div class="form-group">
+                  <label>Tipo</label>
+                  <select id="asset-type">
+                    <option value="stock">Acción</option>
+                    <option value="etf">ETF</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Histórico desde</label>
+                  <input type="date" id="asset-since" value="2018-01-01" />
+                </div>
+              </div>
+              <button
+                class="btn btn-primary"
+                id="btn-prepare-assets"
+                onclick="prepareMarketAsset()"
+              >
+                Registrar y cargar histórico
+              </button>
+              <div
+                id="asset-import-result"
+                class="subtitle"
+                aria-live="polite"
+                style="white-space: pre-line; margin-top: 10px"
+              ></div>
+            </div>
+          </div>
           <div class="g2">
             <div class="card">
               <div class="card-header">Crear portafolio</div>
@@ -325,6 +383,7 @@
                     <option value="paper">Paper</option>
                     <option value="live">Live</option>
                   </select>
+                  <small>La ejecución automática es solo para cripto y está disponible en modo paper.</small>
                 </div>
                 <button class="btn btn-primary" onclick="createPortfolio()">
                   Crear
@@ -341,6 +400,14 @@
                 <div class="form-group">
                   <label>Símbolo</label
                   ><input type="text" id="pos-sym" placeholder="BTC/USDT" />
+                </div>
+                <div class="form-group">
+                  <label>Tipo de activo</label>
+                  <select id="pos-type">
+                    <option value="crypto">Cripto</option>
+                    <option value="stock">Acción</option>
+                    <option value="etf">ETF</option>
+                  </select>
                 </div>
                 <div class="form-group">
                   <label>Unidades</label
@@ -381,6 +448,23 @@
                 </tr>
               </thead>
               <tbody id="t-portfolios"></tbody>
+            </table>
+          </div>
+          <div class="card" id="order-results" style="display: none">
+            <div class="card-header" id="order-results-title">Órdenes</div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha de señal</th>
+                  <th>Símbolo</th>
+                  <th>Tipo</th>
+                  <th>Unidades</th>
+                  <th>Precio</th>
+                  <th>Comisión</th>
+                  <th>Modelo</th>
+                </tr>
+              </thead>
+              <tbody id="t-orders"></tbody>
             </table>
           </div>
         </div>

@@ -194,6 +194,7 @@ try {
             (p) => `
 <tr>
     <td>${p.symbol}</td>
+    <td>${p.asset_type || "—"}</td>
     <td>${Number(p.units).toFixed(4)}</td>
     <td>$${Number(p.avg_price).toFixed(2)}</td>
     <td>$${Number(p.current_value).toFixed(2)}</td>
@@ -368,6 +369,16 @@ try {
 }
 
 // ── Backtest ─────────────────────────────────────────────
+function getBacktestSymbols() {
+const symbols = document
+    .getElementById("bt-symbols")
+    .value.split(",")
+    .map((symbol) => symbol.trim())
+    .filter(Boolean);
+if (!symbols.length) throw new Error("Indica al menos un símbolo para probar");
+return symbols;
+}
+
 async function runCompare() {
 const btn = document.getElementById("btn-compare");
 const loading = document.getElementById("compare-loading");
@@ -379,7 +390,7 @@ document.getElementById("card-chart-compare").style.display = "none";
 
 try {
     const results = await api("/backtest/compare", "POST", {
-    symbols: ["BTC/USDT", "ETH/USDT"],
+    symbols: getBacktestSymbols(),
     });
     renderCompareCards(results);
     renderCompareChart(results);
@@ -549,7 +560,9 @@ const button = document.getElementById("btn-walk-forward");
 button.disabled = true;
 button.textContent = "Calculando...";
 try {
-    const scenarios = await api("/backtest/walk-forward", "POST", {});
+    const scenarios = await api("/backtest/walk-forward", "POST", {
+    symbols: getBacktestSymbols(),
+    });
     if (!scenarios.length) {
     throw new Error("No se generaron ventanas walk-forward con los datos disponibles");
     }
@@ -642,6 +655,7 @@ button.disabled = true;
 button.textContent = "Simulando...";
 try {
     const result = await api("/backtest/montecarlo", "POST", {
+    symbols: getBacktestSymbols(),
     simulations: 1000,
     block_size: 20,
     });
@@ -794,6 +808,8 @@ try {
 <td class="g">$${Number(p.total_equity).toFixed(2)}</td>
 <td><span class="badge ${p.mode === "paper" ? "badge-user" : "badge-warn"}">${p.mode}</span></td>
 <td>
+    ${p.mode === "paper" ? `<button class="btn btn-primary btn-sm" onclick="executePortfolio(${p.id})">Ejecutar modelo</button>` : '<span class="badge badge-warn">Live no disponible</span>'}
+    <button class="btn btn-ghost btn-sm" onclick="loadOrders(${p.id})">Órdenes</button>
     <button class="btn btn-ghost btn-sm" onclick="recordEquity(${p.id})">Registrar equity</button>
 </td>
 </tr>`,
@@ -818,6 +834,90 @@ try {
 }
 }
 
+async function fetchModelPrices() {
+try {
+    const results = await api("/portfolio/prices/fetch", "POST", {
+    symbols: ["BTC/USDT", "ETH/USDT", "SOL/USDT", "AVAX/USDT", "LINK/USDT"],
+    since_date: "2024-01-01",
+    });
+    const saved = results.reduce((total, result) => total + Number(result.saved || 0), 0);
+    toast(`Histórico listo: ${saved} precios nuevos; los datos existentes se conservaron`);
+} catch (e) {
+    toast(e.message, "error");
+}
+}
+
+async function prepareMarketAsset() {
+const symbols = [
+    ...new Set(
+    document
+        .getElementById("asset-symbol")
+        .value.split(",")
+        .map((symbol) => symbol.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+];
+if (!symbols.length) {
+    toast("Ingresa al menos un símbolo separado por coma", "error");
+    return;
+}
+
+const button = document.getElementById("btn-prepare-assets");
+const resultElement = document.getElementById("asset-import-result");
+const sinceDate = document.getElementById("asset-since").value;
+if (!sinceDate) {
+    toast("Selecciona la fecha desde la que cargar el histórico", "error");
+    return;
+}
+
+button.disabled = true;
+button.textContent = "Registrando y cargando...";
+resultElement.textContent = "";
+try {
+    const assetType = document.getElementById("asset-type").value;
+    const outcomes = [];
+    for (const [index, symbol] of symbols.entries()) {
+    resultElement.textContent = `Procesando ${symbol} (${index + 1}/${symbols.length})...`;
+    try {
+        await api("/portfolio/assets", "POST", {
+        symbol,
+        asset_type: assetType,
+        });
+        const results = await api("/portfolio/prices/fetch", "POST", {
+        symbols: [symbol],
+        since_date: sinceDate,
+        });
+        const result = results[0];
+        outcomes.push({
+        symbol,
+        success: true,
+        message: `${Number(result.saved || 0)} precios nuevos, ${Number(result.skipped || 0)} omitidos`,
+        });
+    } catch (e) {
+        outcomes.push({ symbol, success: false, message: e.message });
+    }
+    }
+
+    const completed = outcomes.filter((outcome) => outcome.success);
+    const failed = outcomes.filter((outcome) => !outcome.success);
+    resultElement.textContent = outcomes
+    .map((outcome) => `${outcome.symbol}: ${outcome.message}`)
+    .join("\n");
+    if (completed.length) {
+    document.getElementById("bt-symbols").value = completed
+        .map((outcome) => outcome.symbol)
+        .join(", ");
+    }
+    toast(
+    `${completed.length}/${symbols.length} instrumentos listos${failed.length ? `; ${failed.length} con error, revisa el detalle` : ""}`,
+    failed.length ? "error" : "success",
+    );
+} finally {
+    button.disabled = false;
+    button.textContent = "Registrar y cargar histórico";
+}
+}
+
 async function addPosition() {
 try {
     await api(
@@ -827,6 +927,7 @@ try {
     "POST",
     {
         symbol: document.getElementById("pos-sym").value,
+        asset_type: document.getElementById("pos-type").value,
         units: +document.getElementById("pos-units").value,
         price: +document.getElementById("pos-price").value,
     },
@@ -845,6 +946,75 @@ try {
 } catch (e) {
     toast(e.message, "error");
 }
+}
+
+async function executePortfolio(id) {
+try {
+    const result = await api("/portfolio/" + id + "/execute", "POST", {});
+    const orders = result.orders || [];
+    toast(
+    result.already_executed
+        ? `La señal del ${result.signal_date} ya fue ejecutada; no se crearon órdenes nuevas`
+        : orders.length
+        ? `Modelo ejecutado: ${orders.length} orden(es)`
+        : "Modelo ejecutado: no se requieren cambios",
+    );
+    renderOrders(result.orders || [], `Ejecución ${result.model} · señal ${result.signal_date}`);
+    await loadPortfolios();
+} catch (e) {
+    toast(e.message, "error");
+}
+}
+
+async function loadOrders(id) {
+try {
+    const orders = await api("/portfolio/" + id + "/orders");
+    renderOrders(orders, `Historial de órdenes · portafolio ${id}`);
+} catch (e) {
+    toast(e.message, "error");
+}
+}
+
+function renderOrders(orders, title) {
+const card = document.getElementById("order-results");
+const tbody = document.getElementById("t-orders");
+document.getElementById("order-results-title").textContent = title;
+tbody.replaceChildren();
+if (!orders.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 7;
+    cell.style.cssText = "color:#64748b;text-align:center";
+    cell.textContent = "No se generaron órdenes";
+    row.appendChild(cell);
+    tbody.appendChild(row);
+} else {
+    orders.forEach((order) => {
+    const row = document.createElement("tr");
+    const sideCell = document.createElement("td");
+    sideCell.className = order.side === "buy" ? "g" : "r";
+    sideCell.textContent = order.side === "buy" ? "Compra" : "Venta";
+    [
+        order.signal_date,
+        order.symbol,
+        null,
+        Number(order.units).toFixed(8),
+        "$" + Number(order.price).toFixed(4),
+        "$" + Number(order.fee).toFixed(4),
+        order.strategy,
+    ].forEach((value, index) => {
+        if (index === 2) {
+        row.appendChild(sideCell);
+        } else {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.appendChild(cell);
+        }
+    });
+    tbody.appendChild(row);
+    });
+}
+card.style.display = "";
 }
 
 // ── Usuarios ─────────────────────────────────────────────

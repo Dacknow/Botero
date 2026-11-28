@@ -51,7 +51,7 @@ class EventBus:
             "timestamp": datetime.utcnow().isoformat(),
         }
         self._event_log.append(event)
-        print(f"  [EventBus] Evento publicado: {event_name} → {data}")
+        print(f"  [EventBus] Evento publicado: {event_name} -> {data}")
 
         # Notificar a todos los listeners suscritos
         for callback in self._listeners[event_name]:
